@@ -1,7 +1,9 @@
-import React from 'react';
-import { AbsoluteFill, useCurrentFrame } from 'remotion';
+import React, { useEffect, useRef, useState } from 'react';
 
-const ease = (t) => (t < 0.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2);
+const FPS = 30;
+const TOTAL = 600;
+
+const ease = (t) => (t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2);
 const lerp = (a,b,t) => a+(b-a)*t;
 
 function camVB(frame, kfs) {
@@ -49,23 +51,52 @@ function HexLine({x,y,text}) {
 function SubText({x,y,text,dim,green}) {
   return <text x={x} y={y} fill={green?'#4aba6a':dim?'#4a5e7a':'#8fa8cc'} fontSize={10} fontFamily="monospace">{text}</text>;
 }
-
 function Trace({pts,active,green}) {
   const d=pts.map((p,i)=>`${i===0?'M':'L'}${p[0]},${p[1]}`).join(' ');
   const col=active?(green?'#3a9a4a':'#4e9eff'):'#2d3f5a';
   return <path d={d} fill="none" stroke={col} strokeWidth={active?3:2} strokeLinecap="round"/>;
 }
 
-export function SolutionComposition() {
-  const frame = useCurrentFrame();
+export function SolutionComposition({ playing, onEnd }) {
+  const [frame, setFrame] = useState(0);
+  const rafRef  = useRef(null);
+  const lastRef = useRef(null);
+  const fRef    = useRef(0);
+
+  useEffect(() => {
+    fRef.current = frame;
+  }, [frame]);
+
+  useEffect(() => {
+    if (!playing) {
+      cancelAnimationFrame(rafRef.current);
+      lastRef.current = null;
+      return;
+    }
+    const tick = (ts) => {
+      if (lastRef.current === null) lastRef.current = ts;
+      const elapsed = ts - lastRef.current;
+      lastRef.current = ts;
+      fRef.current = fRef.current + (elapsed / 1000) * FPS;
+      if (fRef.current >= TOTAL) {
+        setFrame(TOTAL);
+        onEnd && onEnd();
+        return;
+      }
+      setFrame(Math.floor(fRef.current));
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [playing, onEnd]);
 
   const vb = camVB(frame, [
     { f:0,   vb:[0,0,900,520] },
-    { f:35,  vb:[0,145,460,310] },   // Beat 1: NVMe 64KB chunking
+    { f:35,  vb:[0,145,460,310] },
     { f:150, vb:[0,145,460,310] },
-    { f:185, vb:[120,10,600,420] },  // Beat 2: Direct DMA highway
+    { f:185, vb:[120,10,600,420] },
     { f:360, vb:[120,10,600,420] },
-    { f:390, vb:[455,110,445,330] }, // Beat 3: GPU shaders unpack
+    { f:390, vb:[455,110,445,330] },
     { f:520, vb:[455,110,445,330] },
     { f:555, vb:[0,0,900,520] },
     { f:600, vb:[0,0,900,520] },
@@ -94,11 +125,11 @@ export function SolutionComposition() {
   const callout = callouts[Math.min(phase,4)];
 
   return (
-    <AbsoluteFill style={{ background:'#0d1520' }}>
+    <div style={{ width:'100%', height:'100%', background:'#0d1520', position:'relative' }}>
       <svg width="100%" height="100%"
         viewBox={vb.map(n=>n.toFixed(1)).join(' ')}
         preserveAspectRatio="xMidYMid meet"
-        style={{ display:'block' }}>
+        style={{ display:'block', width:'100%', height:'100%' }}>
         <defs>
           <pattern id="g2" width={28} height={28} patternUnits="userSpaceOnUse">
             <path d="M28 0L0 0 0 28" fill="none" stroke="#141f30" strokeWidth={1}/>
@@ -107,16 +138,13 @@ export function SolutionComposition() {
         <rect x={-200} y={-100} width={1500} height={800} fill="#0d1520"/>
         <rect x={-200} y={-100} width={1500} height={800} fill="url(#g2)"/>
 
-        {/* Direct highway traces */}
         <Trace pts={[[205,281],[265,281]]} active={phase>=2}/>
         <Trace pts={[[425,281],[485,281]]} active={phase>=2}/>
         <Trace pts={[[605,281],[658,281]]} active={phase>=2} green/>
         <text x={235} y={270} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="middle">PCIe x4</text>
         <text x={455} y={270} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="middle">P2P DMA</text>
         <text x={631} y={270} fill="#3a7a4a" fontSize={9} fontFamily="monospace" textAnchor="middle">x16</text>
-        {/* descriptor dashed line */}
-        <path d="M345,218 L345,135" fill="none" stroke="#2d4a6a"
-          strokeWidth={1.5} strokeDasharray="5,4"/>
+        <path d="M345,218 L345,135" fill="none" stroke="#2d4a6a" strokeWidth={1.5} strokeDasharray="5,4"/>
         <text x={350} y={176} fill="#2d4a6a" fontSize={9} fontFamily="monospace">64B desc</text>
 
         {/* CPU — calm */}
@@ -148,8 +176,7 @@ export function SolutionComposition() {
 
         {/* NVMe SSD */}
         <Block x={25} y={195} w={180} h={175} title="NVMe SSD" badge="7 GB/s" accent="#2d6a9a">
-          <SubText x={12} y={42} text="GDeflate 64 KB blocks" />
-          {/* 8 chunk squares */}
+          <SubText x={12} y={42} text="GDeflate 64 KB blocks"/>
           {Array.from({length:8},(_,i)=>(
             <g key={i} transform={`translate(${12+(i%4)*40},${52+Math.floor(i/4)*34})`}>
               <rect width={36} height={28} rx={3} fill="#142030" stroke="#2d5a8a" strokeWidth={1}/>
@@ -171,7 +198,7 @@ export function SolutionComposition() {
           <SubText x={12} y={110} text="Skips CPU entirely" dim/>
         </Block>
 
-        {/* PCIe 4.0 */}
+        {/* PCIe */}
         <Block x={485} y={215} w={120} h={132} title="PCIe 4.0" badge="32 GB/s" accent="#2d5a3a">
           <rect x={12} y={52} width={96} height={18} rx={2} fill="#141e2e" stroke="#3a7a4a" strokeWidth={1}/>
           <rect x={18} y={58} width={84} height={6} rx={1} fill="#0d1520"/>
@@ -179,7 +206,7 @@ export function SolutionComposition() {
           <SubText x={12} y={110} text="Full bandwidth" dim/>
         </Block>
 
-        {/* GPU VRAM + Shader Cores */}
+        {/* GPU VRAM + Shaders */}
         <Block x={658} y={150} w={222} h={240} title="GPU VRAM + Shaders" badge="10 GB/s" accent="#2d5a3a">
           <SubText x={12} y={44} text="SM cores (SM0–SM7)" green/>
           <SubText x={12} y={58} text="Parallel 64 KB decomp." dim/>
@@ -204,11 +231,9 @@ export function SolutionComposition() {
           </text>
         </Block>
 
-        {/* Packets */}
         {pkts.map((p,i)=><Packet key={`k${i}`} frame={frame} {...p}/>)}
         {descs.map((p,i)=><Packet key={`d${i}`} frame={frame} {...p} w={28} h={16}/>)}
 
-        {/* Callout bar */}
         {callout && (
           <g transform="translate(450,455)">
             <rect x={-310} y={-18} width={620} height={36} rx={4} fill="#111c2d"/>
@@ -216,6 +241,6 @@ export function SolutionComposition() {
           </g>
         )}
       </svg>
-    </AbsoluteFill>
+    </div>
   );
 }

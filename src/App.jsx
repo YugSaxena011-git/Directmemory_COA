@@ -1,10 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Player } from '@remotion/player';
 import { ProblemComposition } from './remotion/ProblemComposition';
 import { SolutionComposition } from './remotion/SolutionComposition';
-
-const FPS = 30;
-const TOTAL_FRAMES = 600; // 20 s
 
 export default function App() {
   const [step, setStep]       = useState(1);
@@ -13,8 +9,7 @@ export default function App() {
   const [muted, setMuted]     = useState(false);
   const [scale, setScale]     = useState(1);
 
-  const playerRef = useRef(null);
-  const audioRef  = useRef(null);
+  const audioRef = useRef(null);
 
   // ── scale 1280×720 to fit any viewport ──
   useEffect(() => {
@@ -29,54 +24,58 @@ export default function App() {
     if (audioRef.current) audioRef.current.muted = muted;
   }, [muted]);
 
-  // ── play both animation + audio from start ──
+  // ── play audio + start animation ──
   const playBoth = useCallback((src) => {
-    if (!playerRef.current || !audioRef.current) return;
-    playerRef.current.seekTo(0);
-    playerRef.current.play();
-    audioRef.current.pause();
-    audioRef.current.src = src;
-    audioRef.current.currentTime = 0;
-    audioRef.current.load();
-    audioRef.current.play().catch(()=>{});
+    if (!audioRef.current) return;
+    if (src) {
+      audioRef.current.pause();
+      audioRef.current.src = src;
+      audioRef.current.currentTime = 0;
+      audioRef.current.load();
+      audioRef.current.play().catch(()=>{});
+    }
     setPlaying(true);
   }, []);
 
   const pauseBoth = useCallback(() => {
-    playerRef.current?.pause();
     audioRef.current?.pause();
     setPlaying(false);
   }, []);
 
   const resumeBoth = useCallback(() => {
-    playerRef.current?.play();
     audioRef.current?.play().catch(()=>{});
     setPlaying(true);
+  }, []);
+
+  const handleAnimEnd = useCallback(() => {
+    setPlaying(false);
   }, []);
 
   // ── step nav ──
   const goStep = useCallback((n) => {
     audioRef.current?.pause();
-    setStep(n);
     setPlaying(false);
+    setStep(n);
     if (n === 1) { setStarted(false); return; }
-    setTimeout(() => playBoth(n===2?'/solution.mp3':null), 60);
+    setTimeout(() => playBoth(n===2 ? '/solution.mp3' : null), 80);
   }, [playBoth]);
 
-  // step 1 start
   const handleStart = () => {
     setStarted(true);
-    setTimeout(() => playBoth('/problem.mp3'), 60);
+    setTimeout(() => playBoth('/problem.mp3'), 80);
   };
 
-  // toggle play/pause
   const handleToggle = () => playing ? pauseBoth() : resumeBoth();
+
   const handleReplay = () => {
-    const src = step===1?'/problem.mp3':step===2?'/solution.mp3':null;
-    if (src) playBoth(src);
+    setPlaying(false);
+    setTimeout(() => {
+      const src = step===1 ? '/problem.mp3' : step===2 ? '/solution.mp3' : null;
+      playBoth(src);
+    }, 60);
   };
 
-  // ── render helpers ──
+  // ── UI helpers ──
   const StatusTag = ({ label, color }) => (
     <span className={`tag tag-${color}`}>{label}</span>
   );
@@ -95,20 +94,6 @@ export default function App() {
         {muted?'🔇':'🔊'}
       </button>
       <button className="ctrl" onClick={handleReplay}>↻ Replay</button>
-    </div>
-  );
-
-  const PlayerView = ({ Comp, w, h }) => (
-    <div className="cinema">
-      <Player
-        ref={playerRef}
-        component={Comp}
-        durationInFrames={TOTAL_FRAMES}
-        compositionWidth={w} compositionHeight={h}
-        fps={FPS}
-        style={{ width:'100%', height:'100%' }}
-        controls={false} clickToPlay={false}
-      />
     </div>
   );
 
@@ -158,7 +143,9 @@ export default function App() {
                     </div>
                   </div>
                 )}
-                <PlayerView Comp={ProblemComposition} w={1200} h={520}/>
+                <div className="cinema">
+                  <ProblemComposition playing={started && playing} onEnd={handleAnimEnd}/>
+                </div>
               </div>
 
               <div className="bottom-row">
@@ -177,7 +164,9 @@ export default function App() {
               </div>
 
               <div className="solution-row">
-                <PlayerView Comp={SolutionComposition} w={900} h={520}/>
+                <div className="cinema cinema--solution">
+                  <SolutionComposition playing={playing} onEnd={handleAnimEnd}/>
+                </div>
 
                 {/* Integrity card */}
                 <aside className="integrity-card">
