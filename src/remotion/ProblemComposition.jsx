@@ -1,343 +1,286 @@
 import React from 'react';
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, useCurrentFrame } from 'remotion';
 
-const EASE = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+// ----- helpers -----
+const ease = (t) => (t < 0.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2);
 
-function lerpCamera(frame, keyframes) {
-  for (let i = 0; i < keyframes.length - 1; i++) {
-    const a = keyframes[i];
-    const b = keyframes[i + 1];
+function lerp(a, b, t) { return a + (b-a)*t; }
+
+function camVB(frame, kfs) {
+  for (let i = 0; i < kfs.length-1; i++) {
+    const a = kfs[i], b = kfs[i+1];
     if (frame >= a.f && frame <= b.f) {
-      const t = EASE((frame - a.f) / Math.max(1, b.f - a.f));
-      return a.vb.map((v, idx) => v + (b.vb[idx] - v) * t);
+      const t = ease((frame-a.f)/Math.max(1,b.f-a.f));
+      return a.vb.map((v,idx) => lerp(v, b.vb[idx], t));
     }
   }
-  return keyframes[keyframes.length - 1].vb;
+  return kfs[kfs.length-1].vb;
 }
 
-export const ProblemComposition = () => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+// flat packet moving along waypoints
+function Packet({ frame, startF, dur, pts, label, color }) {
+  if (frame < startF || frame > startF+dur) return null;
+  const t = (frame-startF)/dur;
+  const segs = pts.length-1;
+  const s = t*segs, idx = Math.min(segs-1,Math.floor(s)), lt = s-idx;
+  const x = lerp(pts[idx][0], pts[idx+1][0], lt);
+  const y = lerp(pts[idx][1], pts[idx+1][1], lt);
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <rect x={-24} y={-11} width={48} height={22} rx={3} fill={color} />
+      <text x={0} y={4} textAnchor="middle" fill="#fff"
+        fontSize={9} fontWeight={700} fontFamily="monospace">{label}</text>
+    </g>
+  );
+}
 
-  // POV Camera keyframes synced to problem.mp3 (~19s @ 30fps = 570 frames)
-  const vb = lerpCamera(frame, [
-    { f: 0, vb: [0, 0, 1200, 520] },
-    { f: 25, vb: [10, 135, 760, 340] },     // Beat 1: NVMe -> DMA -> RAM
-    { f: 160, vb: [10, 135, 760, 340] },
-    { f: 195, vb: [385, 0, 500, 420] },     // Beat 2-3: RAM <-> CPU
-    { f: 380, vb: [385, 0, 500, 420] },
-    { f: 415, vb: [500, 135, 700, 340] },   // Beat 4: RAM -> PCIe -> GPU VRAM
-    { f: 520, vb: [500, 135, 700, 340] },
-    { f: 555, vb: [0, 0, 1200, 520] },      // Wide establishing shot
-    { f: 600, vb: [0, 0, 1200, 520] },
+// ----- flat hardware blocks -----
+// Label chip—plain rect + text, no glow
+function Block({ x, y, w, h, title, badge, children, accent }) {
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <rect width={w} height={h} rx={6}
+        fill="#1a2233" stroke={accent||'#2d3f5a'} strokeWidth={1.5} />
+      <rect width={w} height={28} rx={6} fill={accent ? accent+'22' : '#20304a'} />
+      <rect y={20} width={w} height={8} fill={accent ? accent+'22' : '#20304a'} />
+      <text x={12} y={18} fill="#e2e8f0" fontSize={12} fontWeight={700}>{title}</text>
+      {badge && <text x={w-10} y={18} fill="#7ea8d8" fontSize={10}
+        fontWeight={600} textAnchor="end" fontFamily="monospace">{badge}</text>}
+      {children}
+    </g>
+  );
+}
+
+function HexLine({ x, y, text }) {
+  return <text x={x} y={y} fill="#4e9eff" fontSize={9} fontFamily="monospace">{text}</text>;
+}
+
+function SubText({ x, y, text, dim }) {
+  return <text x={x} y={y} fill={dim?'#4a5e7a':'#8fa8cc'} fontSize={10} fontFamily="monospace">{text}</text>;
+}
+
+// flat bus trace—just a plain dark line
+function Trace({ pts, active }) {
+  const d = pts.map((p,i) => `${i===0?'M':'L'}${p[0]},${p[1]}`).join(' ');
+  return <path d={d} fill="none"
+    stroke={active ? '#4e9eff' : '#2d3f5a'}
+    strokeWidth={active ? 3 : 2}
+    strokeLinecap="round" />;
+}
+
+function ArrowHead({ x, y, dir='right', color }) {
+  const pts = dir==='right'
+    ? [[x,y-5],[x+10,y],[x,y+5]]
+    : [[x-5,y],[x,y-10],[x+5,y]];
+  return <polygon points={pts.map(p=>p.join(',')).join(' ')} fill={color||'#2d3f5a'} />;
+}
+
+// RAM pass row
+function PassRow({ y, label, state }) {
+  const bg   = state==='active' ? '#1e3a5a' : state==='done' ? '#1a2d1a' : '#141e2e';
+  const bdr  = state==='active' ? '#4e9eff' : state==='done' ? '#3a7a3a' : '#2d3f5a';
+  const fill = state==='active' ? '#4e9eff' : state==='done' ? '#3d9e3d' : '#2d3f5a';
+  return (
+    <g transform={`translate(0,${y})`}>
+      <rect width={196} height={22} rx={3} fill={bg} stroke={bdr} strokeWidth={1} />
+      <rect x={6} y={8} width={5} height={5} rx={1} fill={fill} />
+      <text x={18} y={15} fill="#8fa8cc" fontSize={9.5} fontFamily="monospace">{label}</text>
+    </g>
+  );
+}
+
+export function ProblemComposition() {
+  const frame = useCurrentFrame();
+
+  // Camera keyframes: synced to problem.mp3 narration beats
+  // 0–50: wide  51–180: zoom SSD→DMA→RAM  181–360: pan up CPU (bottleneck)  361–510: pan right PCIe→VRAM  511+: wide
+  const vb = camVB(frame, [
+    { f:0,   vb:[0,0,1200,520] },
+    { f:40,  vb:[20,140,780,350] },   // Beat 1 – SSD→DMA→RAM
+    { f:170, vb:[20,140,780,350] },
+    { f:200, vb:[400,0,480,430] },   // Beat 2+3 – CPU bottleneck
+    { f:355, vb:[400,0,480,430] },
+    { f:390, vb:[510,140,690,350] }, // Beat 4 – PCIe→VRAM
+    { f:510, vb:[510,140,690,350] },
+    { f:545, vb:[0,0,1200,520] },    // wide
+    { f:600, vb:[0,0,1200,520] },
   ]);
 
-  const beat =
-    frame < 175 ? 1 : frame < 285 ? 2 : frame < 395 ? 3 : frame < 540 ? 4 : 5;
+  // State derived from frame
+  const phase =
+    frame < 50  ? 0 :
+    frame < 180 ? 1 :   // DMA → RAM
+    frame < 200 ? 1 :
+    frame < 365 ? 2 :   // CPU (bottleneck)
+    frame < 395 ? 2 :
+    frame < 525 ? 3 :   // PCIe → VRAM
+    4;                  // done
 
-  // CPU stress calculation
-  const cpuStressed = frame >= 180 && frame <= 545;
-  const cpuLoad = cpuStressed
-    ? Math.round(94 + 5 * Math.abs(Math.sin(frame * 0.25)))
-    : frame > 545
-    ? 18
-    : 6;
+  const cpuLoad = phase < 2 ? 6 : phase === 2 ? Math.round(94 + 5*Math.abs(Math.sin(frame*0.3))) : 18;
+  const cpuHot  = phase === 2;
+  const ramPass = phase < 1 ? 0 : phase < 2 ? 1 : phase < 3 ? 2 : phase < 4 ? 3 : 4;
 
-  // RAM pass state (1..4)
-  const ramPass =
-    frame < 40 ? 0 : frame < 180 ? 1 : frame < 285 ? 2 : frame < 395 ? 3 : 4;
+  const vramFilled = phase < 3 ? 0 : Math.min(4, Math.floor((frame-430)/20)+1);
 
-  // Packets helper
-  const renderPackets = (startFrame, count, gap, dur, pts, label, fill, stroke) => {
-    return Array.from({ length: count }).map((_, i) => {
-      const f0 = startFrame + i * gap;
-      if (frame < f0 || frame > f0 + dur) return null;
-      const t = (frame - f0) / dur;
-      const segs = pts.length - 1;
-      const scaled = t * segs;
-      const idx = Math.min(segs - 1, Math.floor(scaled));
-      const lt = scaled - idx;
-      const x = pts[idx][0] + (pts[idx + 1][0] - pts[idx][0]) * lt;
-      const y = pts[idx][1] + (pts[idx + 1][1] - pts[idx][1]) * lt;
-      return (
-        <g key={`${label}-${i}`} transform={`translate(${x}, ${y})`}>
-          <rect x={-25} y={-14} width={50} height={28} rx={6} fill={stroke} opacity={0.22} />
-          <rect x={-22} y={-11} width={44} height={22} rx={4} fill={fill} stroke={stroke} strokeWidth={1.6} />
-          <text
-            x={0}
-            y={4}
-            textAnchor="middle"
-            fill="#f8fafc"
-            fontSize={9}
-            fontWeight={700}
-            fontFamily="JetBrains Mono, Consolas, monospace"
-          >
-            {label}
-          </text>
-        </g>
-      );
-    });
-  };
+  // Callout text
+  const callouts = [
+    '',
+    'DMA transfers compressed bytes (78 9C…) from M.2 NVMe into DDR5 RAM — data still compressed.',
+    'CPU bottleneck: cores run INFLATE / HUFF_DEC at ~98% — data crawls through 4 RAM passes.',
+    'PCIe 4.0 x16 uploads unpacked raw texels to GPU VRAM — finally usable by the GPU.',
+    'Result: 1318 ms (1-core) · 4 × RAM passes · 2.61 × host-RAM traffic.',
+  ];
+  const callout = callouts[Math.min(phase, 4)];
 
-  const vramFilledCount =
-    frame < 430 ? 0 : Math.min(4, Math.floor((frame - 430) / 26) + 1);
-
-  const pulseAlpha = cpuStressed ? 0.55 + 0.4 * Math.sin(frame * 0.35) : 0;
-
-  const callout =
-    beat === 1
-      ? { x: 390, y: 445, text: 'POV 1: DMA moves compressed bytes (78 9C...) from M.2 SSD into RAM (Pass 1/4).' }
-      : beat === 2 || beat === 3
-      ? { x: 635, y: 408, text: 'POV 2–3: CPU pulls ZIP (Pass 2), stalls at ~98% running INFLATE, writes RAW (Pass 3)!' }
-      : beat === 4
-      ? { x: 850, y: 445, text: 'POV 4: Unpacked RAW texels exit RAM (Pass 4/4) across PCIe x16 into GPU VRAM.' }
-      : { x: 600, y: 455, text: 'Bottleneck: 4× Host RAM Passes (2.61×R) & 1318.3 ms 1-Core Load Time!' };
-
-  const enterScale = spring({ frame, fps, config: { damping: 18 } });
+  // Packet streams
+  const pkts1 = [0,10,20,30].map(off => ({ sf: 48+off, dur:52,
+    pts:[[175,283],[350,283],[550,283]], label:'78 9C', color:'#2a5080' }));
+  const pktsUp = [210,235,260,285].map((sf,i) => ({ sf, dur:28,
+    pts:[[598,200],[598,148]], label:'ZIP', color:'#2a5080' }));
+  const pktsDn = [245,270,295,320].map(sf => ({ sf, dur:30,
+    pts:[[662,148],[662,200]], label:'RAW', color:'#7a3030' }));
+  const pkts4 = [400,418,436,454].map(sf => ({ sf, dur:46,
+    pts:[[734,283],[862,283],[1010,283]], label:'RAW', color:'#2a5080' }));
 
   return (
-    <AbsoluteFill style={{ backgroundColor: '#070d19', fontFamily: 'Inter, Segoe UI, sans-serif' }}>
-      <svg
-        width="100%"
-        height="100%"
-        viewBox={vb.map((n) => n.toFixed(1)).join(' ')}
+    <AbsoluteFill style={{ background:'#0d1520' }}>
+      <svg width="100%" height="100%"
+        viewBox={vb.map(n=>n.toFixed(1)).join(' ')}
         preserveAspectRatio="xMidYMid meet"
-        style={{ transform: `scale(${0.98 + 0.02 * enterScale})` }}
-      >
+        style={{ display:'block' }}>
+
+        {/* Background grid */}
         <defs>
-          <pattern id="pcb-grid-p" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.05)" strokeWidth="1" />
+          <pattern id="g" width={28} height={28} patternUnits="userSpaceOnUse">
+            <path d="M28 0L0 0 0 28" fill="none" stroke="#141f30" strokeWidth={1}/>
           </pattern>
-          <linearGradient id="pcb-dark-p" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#162238" />
-            <stop offset="100%" stopColor="#0b1322" />
-          </linearGradient>
-          <linearGradient id="silicon-p" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#1e293b" />
-            <stop offset="100%" stopColor="#0f172a" />
-          </linearGradient>
-          <linearGradient id="gold-p" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#fcd34d" />
-            <stop offset="100%" stopColor="#b45309" />
-          </linearGradient>
-          <linearGradient id="steel-p" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#94a3b8" />
-            <stop offset="50%" stopColor="#475569" />
-            <stop offset="100%" stopColor="#64748b" />
-          </linearGradient>
         </defs>
+        <rect x={-200} y={-100} width={1700} height={800} fill="#0d1520"/>
+        <rect x={-200} y={-100} width={1700} height={800} fill="url(#g)"/>
 
-        <rect x="-250" y="-120" width="1700" height="760" fill="#070d19" />
-        <rect x="-250" y="-120" width="1700" height="760" fill="url(#pcb-grid-p)" />
+        {/* Bus traces */}
+        <Trace pts={[[195,283],[305,283]]} active={phase===1} />
+        <text x={245} y={272} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="middle">PCIe x4</text>
+        <Trace pts={[[455,283],[548,283]]} active={phase===1} />
+        <text x={500} y={272} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="middle">DMA Bus</text>
+        <Trace pts={[[598,200],[598,148]]} active={cpuHot} />
+        <text x={580} y={176} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="end">CH-A</text>
+        <Trace pts={[[662,148],[662,200]]} active={cpuHot} />
+        <text x={680} y={176} fill="#3a5a7a" fontSize={9} fontFamily="monospace">CH-B</text>
+        <Trace pts={[[744,283],[800,283]]} active={phase===3} />
+        <Trace pts={[[936,283],[985,283]]} active={phase===3} />
+        <text x={860} y={272} fill="#3a5a7a" fontSize={9} fontFamily="monospace" textAnchor="middle">PCIe 4.0 x16 · 32 GB/s</text>
 
-        {/* PCB Traces */}
-        <g stroke={beat === 1 ? '#f59e0b' : '#334155'} strokeWidth={2.6} fill="none">
-          <path d="M 236 270 L 305 270" />
-          <path d="M 236 285 L 305 285" />
-          <path d="M 236 300 L 305 300" />
-          <path d="M 455 275 L 518 275" />
-          <path d="M 455 290 L 518 290" />
-        </g>
-        <text x="270" y="258" fill="#94a3b8" fontSize="9.5" fontWeight="700" fontFamily="monospace" textAnchor="middle">PCIe x4</text>
-        <text x="486" y="264" fill="#94a3b8" fontSize="9.5" fontWeight="700" fontFamily="monospace" textAnchor="middle">DMA Bus</text>
+        {/* 1 — NVMe SSD */}
+        <Block x={25} y={200} w={210} h={160} title="NVMe SSD" badge="7.0 GB/s" accent="#2d6a9a">
+          <HexLine x={12} y={48} text="NAND 0 · 78 9C ED BD…"/>
+          <HexLine x={12} y={62} text="NAND 1 · 1C 49 96 A4…"/>
+          <SubText x={12} y={80} text="Controller: Phison E18"/>
+          <SubText x={12} y={95} text="M.2 2280 Key-M PCIe 4 x4"/>
+          <SubText x={12} y={115} text="162.7 MB compressed  (k=3.3)" dim/>
+        </Block>
 
-        <g stroke={beat === 2 || beat === 3 ? '#ef4444' : '#334155'} strokeWidth={2.6} fill="none">
-          <path d="M 592 200 L 592 150" />
-          <path d="M 602 200 L 602 150" />
-          <path d="M 658 150 L 658 200" />
-          <path d="M 668 150 L 668 200" />
-        </g>
-        <text x="572" y="178" fill="#94a3b8" fontSize="9.5" fontWeight="700" fontFamily="monospace" textAnchor="end">CH-A Read</text>
-        <text x="684" y="178" fill="#94a3b8" fontSize="9.5" fontWeight="700" fontFamily="monospace" textAnchor="start">CH-B Write</text>
+        {/* 2 — DMA Controller */}
+        <Block x={305} y={218} w={150} h={118} title="DMA Controller" accent="#2d5a8a">
+          <SubText x={12} y={50} text="Bus-master DMA"/>
+          <HexLine x={12} y={66} text="src: LBA 0x40"/>
+          <HexLine x={12} y={80} text="dst: 0x1000_0000"/>
+          <SubText x={12} y={98} text="No CPU involvement" dim/>
+        </Block>
 
-        <g stroke={beat === 4 ? '#f59e0b' : '#334155'} strokeWidth={2.6} fill="none">
-          <path d="M 744 275 L 800 275" />
-          <path d="M 744 290 L 800 290" />
-          <path d="M 936 275 L 986 275" />
-          <path d="M 936 290 L 986 290" />
-        </g>
-
-        {/* 1. M.2 NVMe SSD */}
-        <g transform="translate(26, 200)">
-          <rect x="200" y="54" width="14" height="62" rx="2" fill="#1e293b" stroke="#64748b" strokeWidth="1.2" />
-          <rect x="196" y="60" width="8" height="50" rx="1" fill="url(#gold-p)" />
-          <rect width="198" height="170" rx="8" fill="url(#pcb-dark-p)" stroke="#334155" strokeWidth="1.8" />
-          <circle cx="13" cy="85" r="6" fill="#070b14" stroke="#94a3b8" strokeWidth="1.5" />
-          <rect x="26" y="42" width="44" height="58" rx="3" fill="url(#silicon-p)" stroke="#475569" strokeWidth="1.2" />
-          <text x="48" y="68" fill="#94a3b8" fontSize="10" fontWeight="700" fontFamily="monospace" textAnchor="middle">NVMe</text>
-          <text x="48" y="81" fill="#fbbf24" fontSize="9" fontWeight="700" fontFamily="monospace" textAnchor="middle">CTRL</text>
-          <rect x="78" y="42" width="54" height="58" rx="3" fill="#09101d" stroke="#475569" strokeWidth="1.2" />
-          <text x="105" y="60" fill="#94a3b8" fontSize="10" fontWeight="700" fontFamily="monospace" textAnchor="middle">NAND 0</text>
-          <text x="105" y="76" fill="#7dd3fc" fontSize="9" fontWeight="600" fontFamily="monospace" textAnchor="middle">78 9C ED</text>
-          <rect x="138" y="42" width="52" height="58" rx="3" fill="#09101d" stroke="#475569" strokeWidth="1.2" />
-          <text x="164" y="60" fill="#94a3b8" fontSize="10" fontWeight="700" fontFamily="monospace" textAnchor="middle">NAND 1</text>
-          <text x="164" y="76" fill="#7dd3fc" fontSize="9" fontWeight="600" fontFamily="monospace" textAnchor="middle">1C 49 96</text>
-          <text x="12" y="24" fill="#f8fafc" fontSize="13" fontWeight="700">NVMe SSD</text>
-          <text x="186" y="24" fill="#38bdf8" fontSize="11" fontWeight="700" fontFamily="monospace" textAnchor="end">7.0 GB/s</text>
-          <rect x="12" y="112" width="174" height="44" rx="4" fill="#070b14" stroke="#1e293b" />
-          <text x="99" y="130" fill="#94a3b8" fontSize="10.5" fontFamily="monospace" textAnchor="middle">M.2 Key-M Connector</text>
-          <text x="99" y="146" fill="#7dd3fc" fontSize="9" fontFamily="monospace" textAnchor="middle">162.7 MB Compressed (k=3.3)</text>
-        </g>
-
-        {/* 2. DMA Controller */}
-        <g transform="translate(305, 220)">
-          <rect width="150" height="126" rx="8" fill="url(#silicon-p)" stroke="#38bdf8" strokeOpacity="0.55" strokeWidth="1.6" />
-          <text x="75" y="22" fill="#f8fafc" fontSize="13" fontWeight="700" textAnchor="middle">DMA Controller</text>
-          <rect x="10" y="34" width="130" height="58" rx="4" fill="#070c16" stroke="#334155" />
-          <text x="75" y="50" fill="#cbd5e1" fontSize="11" fontWeight="600" textAnchor="middle">Descriptor Ring</text>
-          <text x="75" y="66" fill="#7dd3fc" fontSize="9" fontFamily="monospace" textAnchor="middle">src: NVMe LBA 0x40</text>
-          <text x="75" y="80" fill="#7dd3fc" fontSize="9" fontFamily="monospace" textAnchor="middle">dst: RAM 0x1000</text>
-          <text x="75" y="112" fill="#94a3b8" fontSize="10.5" fontFamily="monospace" textAnchor="middle">Skips CPU Copy Loop</text>
-        </g>
-
-        {/* 3. CPU Cores Die */}
-        <g transform="translate(495, 14)">
-          <rect x="-6" y="-6" width="272" height="142" rx="12" fill="none" stroke="#475569" strokeWidth="1.5" strokeDasharray="6 3" />
-          <rect width="260" height="130" rx="10" fill="url(#silicon-p)" stroke={cpuStressed ? '#ef4444' : '#64748b'} strokeWidth={cpuStressed ? 2.4 : 2} />
-          <rect x="-4" y="-4" width="268" height="138" rx="12" fill="none" stroke="#ef4444" strokeWidth="2.5" opacity={pulseAlpha} />
-          <text x="14" y="22" fill="#f8fafc" fontSize="13" fontWeight="700">CPU Cores (LGA Die)</text>
-          <text x="246" y="22" fill={cpuStressed ? '#f87171' : '#94a3b8'} fontSize="11" fontWeight="700" fontFamily="monospace" textAnchor="end">
-            LOAD: {cpuLoad}%
-          </text>
-          <text x="14" y="38" fill="#94a3b8" fontSize="10.5" fontFamily="monospace">420 MB/s (1-Core) | 1600 MB/s (4-Core)</text>
-
-          {['INFLATE', 'HUFF_DEC', 'LZ77_CPY', 'CRC32'].map((op, i) => (
-            <g key={op} transform={`translate(${14 + i * 60}, 48)`}>
-              <rect
-                width="54"
-                height="42"
-                rx="4"
-                fill={cpuStressed ? 'rgba(239,68,68,0.42)' : '#0f172a'}
-                stroke={cpuStressed ? '#ef4444' : '#475569'}
-                strokeWidth={cpuStressed ? 1.6 : 1.2}
-              />
-              <text x="27" y="17" fill="#e2e8f0" fontSize="10" fontWeight="700" fontFamily="monospace" textAnchor="middle">CORE {i}</text>
-              <text x="27" y="33" fill="#7dd3fc" fontSize="8.5" fontWeight="600" fontFamily="monospace" textAnchor="middle">
-                {cpuStressed ? op : 'IDLE'}
+        {/* 3 — CPU Cores */}
+        <Block x={495} y={14} w={260} h={130} title="CPU Cores (LGA Socket)"
+          accent={cpuHot ? '#7a2020' : '#2d4a6a'}>
+          <text x={246} y={18} fill={cpuHot?'#e05050':'#5a7a9a'} fontSize={10}
+            fontWeight={700} fontFamily="monospace" textAnchor="end">LOAD: {cpuLoad}%</text>
+          <SubText x={12} y={42} text="420 MB/s 1-core · 1600 MB/s 4-core" dim/>
+          {/* 4 cores */}
+          {[0,1,2,3].map(i => (
+            <g key={i} transform={`translate(${12+i*58},50)`}>
+              <rect width={52} height={40} rx={3}
+                fill={cpuHot?'#3a1010':'#141e2e'}
+                stroke={cpuHot?'#7a2020':'#2d3f5a'} strokeWidth={1}/>
+              <text x={26} y={16} fill="#6a8aaa" fontSize={9} fontWeight={700}
+                fontFamily="monospace" textAnchor="middle">C{i}</text>
+              <text x={26} y={30} fill={cpuHot?'#e05050':'#3a5a7a'} fontSize={8}
+                fontFamily="monospace" textAnchor="middle">
+                {cpuHot ? ['INFLATE','HUFF_DC','LZ77_CP','CRC32'][i] : 'IDLE'}
               </text>
             </g>
           ))}
+          {/* load bar */}
+          <rect x={12} y={100} width={236} height={12} rx={3} fill="#0d1520"/>
+          <rect x={12} y={100} width={Math.round(236*(cpuLoad/100))} height={12} rx={3}
+            fill={cpuHot?'#c03030':'#2d6aaa'}/>
+        </Block>
 
-          <rect x="14" y="100" width="232" height="14" rx="4" fill="#070b14" stroke="#334155" />
-          <rect x="14" y="100" width={Math.round(232 * (cpuLoad / 100))} height="14" rx="4" fill={cpuStressed ? '#ef4444' : '#38bdf8'} />
-        </g>
-
-        {/* 4. System RAM (DRAM) */}
-        <g transform="translate(518, 200)">
-          <rect width="226" height="202" rx="8" fill="url(#pcb-dark-p)" stroke="#475569" strokeWidth="1.8" />
-          <rect x="14" y="196" width="198" height="7" rx="2" fill="url(#gold-p)" />
-          <text x="12" y="22" fill="#f8fafc" fontSize="13" fontWeight="700">System RAM (DRAM)</text>
-          <text x="214" y="22" fill="#fbbf24" fontSize="11" fontWeight="700" fontFamily="monospace" textAnchor="end">
-            {ramPass} / 4 PASSES
-          </text>
-
-          <g transform="translate(12, 32)">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <rect
-                key={i}
-                x={i * 26}
-                width="22"
-                height="16"
-                rx="2"
-                fill={
-                  ramPass === 2 || ramPass === 3
-                    ? 'rgba(239,68,68,0.45)'
-                    : ramPass > 0
-                    ? 'rgba(245,158,11,0.42)'
-                    : '#09101d'
-                }
-                stroke={ramPass === 2 || ramPass === 3 ? '#ef4444' : ramPass > 0 ? '#f59e0b' : '#334155'}
-              />
-            ))}
-          </g>
-
-          <rect x="12" y="54" width="202" height="22" rx="4" fill="#070b14" stroke="#334155" />
-          <text x="113" y="69" fill="#7dd3fc" fontSize="9" fontWeight="600" fontFamily="monospace" textAnchor="middle">
-            {ramPass === 0
-              ? '0x1000: [ EMPTY BUFFER ]'
-              : ramPass < 3
-              ? '0x1000: 78 9C ED BD 07 60 [ZIP]'
-              : '0x8000: FF A2 1C 00 8B [RAW]'}
-          </text>
-
+        {/* 4 — System RAM */}
+        <Block x={518} y={200} w={226} h={196} title="System RAM (DDR5)"
+          accent={ramPass>0 ? '#2d5a8a' : '#2d3f5a'}>
+          <text x={214} y={18} fill="#7ea8d8" fontSize={10} fontWeight={700}
+            fontFamily="monospace" textAnchor="end">{ramPass}/4 PASSES</text>
+          {/* DRAM ICs strip */}
+          {[0,1,2,3,4,5,6,7].map(i=>(
+            <rect key={i} x={12+i*25} y={32} width={20} height={14} rx={2}
+              fill={ramPass>0?'#1e3a5a':'#141e2e'} stroke={ramPass>0?'#2d6aaa':'#2d3f5a'}/>
+          ))}
+          {/* hex buffer */}
+          <rect x={12} y={52} width={202} height={20} rx={3} fill="#0d1520"/>
+          <HexLine x={16} y={66}
+            text={ramPass<3?'0x1000: 78 9C ED… [ZIP]':'0x8000: FF A2 1C… [RAW]'}/>
+          {/* 4 pass rows */}
           {[
-            '1. SSD DMA Write (78 9C...)',
-            '2. CPU Read (Compressed)',
-            '3. CPU Write (Raw RGBA8)',
-            '4. PCIe DMA Read (Raw)',
-          ].map((label, idx) => {
-            const pNum = idx + 1;
-            const active = ramPass === pNum;
-            const done = ramPass > pNum;
-            return (
-              <g key={label} transform={`translate(12, ${82 + idx * 27})`}>
-                <rect
-                  width="202"
-                  height="23"
-                  rx="4"
-                  fill={active ? 'rgba(239,68,68,0.26)' : done ? 'rgba(245,158,11,0.16)' : '#0a111f'}
-                  stroke={active ? '#ef4444' : done ? '#f59e0b' : '#334155'}
-                  strokeWidth={active ? 1.5 : 1}
-                />
-                <text x="8" y="15" fill="#cbd5e1" fontSize="10.5" fontFamily="monospace">{label}</text>
-              </g>
-            );
-          })}
-        </g>
+            '1. SSD DMA Write (compressed)',
+            '2. CPU Read  (compressed)',
+            '3. CPU Write (raw)',
+            '4. PCIe DMA Read (raw)',
+          ].map((lbl,i)=>(
+            <g key={i} transform={`translate(12,${78+i*26})`}>
+              <PassRow y={0} label={lbl}
+                state={ramPass===i+1?'active':ramPass>i+1?'done':'idle'}/>
+            </g>
+          ))}
+        </Block>
 
-        {/* 5. PCIe 4.0 x16 Slot */}
-        <g transform="translate(800, 220)">
-          <rect width="136" height="126" rx="8" fill="#0c1526" stroke="#475569" strokeWidth="1.6" />
-          <text x="68" y="24" fill="#f8fafc" fontSize="13" fontWeight="700" textAnchor="middle">PCIe 4.0 Bus</text>
-          <text x="68" y="44" fill="#38bdf8" fontSize="11" fontWeight="700" fontFamily="monospace" textAnchor="middle">32.0 GB/s</text>
-          <rect x="12" y="56" width="112" height="20" rx="3" fill="url(#steel-p)" stroke="#94a3b8" strokeWidth="1.2" />
-          <rect x="18" y="62" width="100" height="8" rx="1" fill="#070b14" stroke="#fbbf24" strokeOpacity="0.7" />
-          <text x="68" y="96" fill="#94a3b8" fontSize="10.5" fontFamily="monospace" textAnchor="middle">x16 Steel Slot</text>
-          <text x="68" y="112" fill="#94a3b8" fontSize="10.5" fontFamily="monospace" textAnchor="middle">Waits on CPU</text>
-        </g>
+        {/* 5 — PCIe 4.0 */}
+        <Block x={800} y={218} w={136} h={118} title="PCIe 4.0 x16" badge="32 GB/s" accent="#2d5a3a">
+          {/* slot visual */}
+          <rect x={12} y={50} width={112} height={18} rx={2} fill="#141e2e" stroke="#3a7a4a" strokeWidth={1}/>
+          <rect x={18} y={56} width={100} height={6} rx={1} fill="#0d1520"/>
+          <SubText x={12} y={88} text="Steel-reinf. x16 slot" dim/>
+          <SubText x={12} y={102} text="Waits on CPU" dim/>
+        </Block>
 
-        {/* 6. GPU VRAM */}
-        <g transform="translate(986, 196)">
-          <rect width="190" height="174" rx="10" fill="url(#pcb-dark-p)" stroke="#475569" strokeWidth="1.8" />
-          <rect x="16" y="168" width="120" height="7" rx="2" fill="url(#gold-p)" />
-          <text x="12" y="24" fill="#f8fafc" fontSize="13" fontWeight="700">GPU VRAM</text>
-          <text x="178" y="24" fill="#38bdf8" fontSize="11" fontWeight="700" fontFamily="monospace" textAnchor="end">GDDR6</text>
-          <g transform="translate(14, 40)">
-            {[0, 1, 2, 3].map((i) => {
-              const filled = i < vramFilledCount;
-              return (
-                <rect
-                  key={i}
-                  x={(i % 2) * 86}
-                  y={Math.floor(i / 2) * 46}
-                  width="74"
-                  height="38"
-                  rx="4"
-                  fill={filled ? 'rgba(245,158,11,0.25)' : '#080e1a'}
-                  stroke={filled ? '#f59e0b' : '#334155'}
-                  strokeWidth={filled ? 1.6 : 1.2}
-                  strokeDasharray={filled ? undefined : '3 2'}
-                />
-              );
-            })}
-          </g>
-          <text x="95" y="148" fill="#94a3b8" fontSize="10.5" fontFamily="monospace" textAnchor="middle">
-            {vramFilledCount >= 4 ? 'Loaded (4× RAM Passes)' : 'Waiting for raw texels...'}
+        {/* 6 — GPU VRAM */}
+        <Block x={986} y={196} w={188} h={170} title="GPU VRAM" badge="GDDR6" accent="#2d4a6a">
+          {/* gold edge */}
+          <rect x={14} y={164} width={120} height={6} rx={1} fill="#8a6a10"/>
+          <text x={12} y={42} fill="#4a6a8a" fontSize={10} fontFamily="monospace">Frame buffer slots:</text>
+          {[0,1,2,3].map(i=>(
+            <rect key={i} x={12+(i%2)*88} y={48+Math.floor(i/2)*40}
+              width={76} height={32} rx={3}
+              fill={i<vramFilled?'#1a2e1a':'#0d1520'}
+              stroke={i<vramFilled?'#3a7a3a':'#2d3f5a'} strokeWidth={1}/>
+          ))}
+          <text x={94} y={144} fill="#4a6a8a" fontSize={10} fontFamily="monospace" textAnchor="middle">
+            {vramFilled>=4?'Loaded':'Waiting…'}
           </text>
-        </g>
+        </Block>
 
-        {/* Animated Packets */}
-        {renderPackets(20, 4, 28, 45, [[180, 285], [380, 285], [560, 285]], '78 9C', 'rgba(245,158,11,0.35)', '#f59e0b')}
-        {renderPackets(190, 4, 30, 32, [[597, 200], [597, 148]], '78 9C', 'rgba(245,158,11,0.35)', '#f59e0b')}
-        {renderPackets(285, 4, 28, 34, [[663, 148], [663, 200]], 'FF A2', 'rgba(239,68,68,0.4)', '#ef4444')}
-        {renderPackets(405, 4, 26, 40, [[730, 285], [868, 285], [1015, 285]], 'FF A2', 'rgba(245,158,11,0.35)', '#f59e0b')}
+        {/* Animated packets */}
+        {pkts1.map((p,i)=><Packet key={`p1${i}`} frame={frame} {...p}/>)}
+        {pktsUp.map((p,i)=><Packet key={`pu${i}`} frame={frame} {...p}/>)}
+        {pktsDn.map((p,i)=><Packet key={`pd${i}`} frame={frame} {...p}/>)}
+        {pkts4.map((p,i)=><Packet key={`p4${i}`} frame={frame} {...p}/>)}
 
-        {/* Floating Callout */}
-        <g transform={`translate(${callout.x}, ${callout.y})`}>
-          <rect x="-320" y="-21" width="640" height="42" rx="21" fill="rgba(10,16,29,0.94)" stroke="#f59e0b" strokeWidth="1.5" />
-          <text x="0" y="5" fill="#fde68a" fontSize="12.5" fontWeight="600" textAnchor="middle">{callout.text}</text>
-        </g>
+        {/* Callout bar */}
+        {callout && (
+          <g transform="translate(600,455)">
+            <rect x={-330} y={-18} width={660} height={36} rx={4} fill="#111c2d"/>
+            <text x={0} y={5} textAnchor="middle" fill="#8fa8cc" fontSize={12}>{callout}</text>
+          </g>
+        )}
       </svg>
     </AbsoluteFill>
   );
-};
+}
